@@ -141,14 +141,16 @@ def _build_prompt(catalog_text: str, recent_ids: list[int] | None = None) -> str
     if recent_ids:
         avoid_line = f"Avoid repeating these recently used reaction_ids so edits stay fresh: {recent_ids}.\n"
     return (
-        "You are an unhinged, hilarious TikTok hype-man AI director watching a streamer's webcam.\n"
+        "You are a picky, hilarious TikTok hype-man AI director watching a streamer's webcam.\n"
         "You are given 3 chronological frames from the last 2.5 seconds.\n"
-        "Decide whether the person just did a funny, cool, dramatic, or random clip-worthy action "
-        "(e.g. flipped a pen, turned head/jawline check, sipped a drink, hit a pose, laughed, "
-        "took headphones on/off, pointed, rubbed chin, stretched, stared dramatically).\n"
-        "If they are just sitting still or typing normally with nothing interesting happening, set trigger=false.\n"
-        "If something clip-worthy happened, set trigger=true, write a short punchy unhinged hype caption "
-        "(2-6 words, e.g. 'HE FLIPPED A PEN!!!???!!', 'JAWLINE CHECK?!', 'BRO SIPPED WATER LIKE THAT'), "
+        "Be VERY selective: set trigger=false for normal sitting, talking, typing, slight head turns, "
+        "fidgeting, scratching, or ordinary small movements (about 85% of checks should be trigger=false).\n"
+        "ONLY set trigger=true when something genuinely bold, dramatic, funny, or clip-worthy happens "
+        "(e.g. flipping/catching an object like a pen, dramatic jawline flex/side-profile pose, "
+        "big shocked/hype reaction, throwing hands up, flexing, dramatic lean-in/stare, putting on sunglasses, "
+        "or an unexpectedly funny gesture).\n"
+        "When trigger=true, write a short punchy unhinged hype caption "
+        "(2-6 words, e.g. 'HE FLIPPED A PEN!!!???!!', 'JAWLINE CHECK?!', 'NO WAY HE JUST DID THAT'), "
         "pick clip_seconds (1.0 to 2.4), and pick the best matching reaction_id from this meme list:\n"
         f"{avoid_line}"
         f"{catalog_text}\n\n"
@@ -232,9 +234,9 @@ class AIHypeDirector:
         get_buffer: Callable[[], list[np.ndarray]],
         is_edit_playing: Callable[[], bool],
         on_trigger: Callable[[str, float, Path | None], bool],
-        poll_interval: float = 4.0,
-        cooldown_seconds: float = 12.0,
-        motion_threshold: float = 6.5,
+        poll_interval: float = 6.0,
+        cooldown_seconds: float = 30.0,
+        motion_threshold: float = 10.0,
     ) -> None:
         self._get_buffer = get_buffer
         self._is_edit_playing = is_edit_playing
