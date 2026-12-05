@@ -68,6 +68,14 @@ def get_bundled_yunet_model() -> Path:
     return get_bundle_dir() / "models" / "face_detection_yunet_2023mar.onnx"
 
 
+def get_bundled_logo() -> Path:
+    for name in ("logo.jpg", "assets_abridge.ico"):
+        p = get_bundle_dir() / name
+        if p.is_file():
+            return p
+    return get_bundle_dir() / "logo.jpg"
+
+
 def get_phone_html() -> Path:
     candidates = [
         get_bundle_dir() / "abridge" / "static" / "phone.html",

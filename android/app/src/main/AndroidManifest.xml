@@ -13,6 +13,7 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="Abridge Cam"
         android:theme="@style/Theme.AppCompat.NoActionBar">
 

@@ -7,6 +7,8 @@ from typing import Callable
 
 from PIL import Image, ImageDraw
 
+from abridge.paths import get_bundled_logo
+
 try:
     import pystray
 except ImportError:  # pragma: no cover
@@ -14,7 +16,18 @@ except ImportError:  # pragma: no cover
 
 
 def create_app_icon_image(size: int = 64) -> Image.Image:
-    """Generate a crisp minimal Abridge icon matching the paper-on-ink palette."""
+    """Load the custom Abridge logo image (square-cropped and resized), with vector fallback."""
+    logo_path = get_bundled_logo()
+    if logo_path.is_file():
+        try:
+            img = Image.open(logo_path).convert("RGBA")
+            w, h = img.size
+            side = min(w, h)
+            img = img.crop(((w - side) // 2, (h - side) // 2, (w + side) // 2, (h + side) // 2))
+            return img.resize((size, size), Image.Resampling.LANCZOS)
+        except Exception:
+            pass
+
     img = Image.new("RGBA", (size, size), (20, 20, 19, 255))  # #141413
     draw = ImageDraw.Draw(img)
 
