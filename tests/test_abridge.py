@@ -18,6 +18,7 @@ import numpy as np
 
 from abridge.config import AbridgeConfig
 from abridge.h264_source import H264UsbSource
+from abridge.hype_edit import HypeEditEngine
 from abridge.nametag import NametagOverlay
 from abridge.server import PhoneBridgeServer
 from abridge.virtual_cam import crop_to_aspect, transform_frame
@@ -91,6 +92,26 @@ class TestAbridge(unittest.TestCase):
         blank = np.zeros((480, 640, 3), dtype=np.uint8)
         out = overlay.apply(blank, "itsF4LCON", offset_y=25)
         self.assertEqual(out.shape, (480, 640, 3))
+
+    def test_hype_edit_engine_buffers_and_plays_sequence(self) -> None:
+        engine = HypeEditEngine(fps=30, buffer_seconds=2.0)
+        for i in range(20):
+            frame = np.full((360, 640, 3), (30 + i * 5, 80, 120), dtype=np.uint8)
+            out = engine.process(frame)
+            self.assertEqual(out.shape, (360, 640, 3))
+
+        self.assertTrue(engine.trigger(caption="HE FLIPPED A PEN!!!???!!"))
+        self.assertTrue(engine.is_playing)
+
+        played = 0
+        dummy = np.zeros((360, 640, 3), dtype=np.uint8)
+        while engine.is_playing and played < 200:
+            out = engine.process(dummy)
+            self.assertEqual(out.shape, (360, 640, 3))
+            played += 1
+
+        self.assertGreater(played, 30)
+        self.assertFalse(engine.is_playing)
 
     def test_h264_usb_source_decodes_tcp_stream_and_sends_commands(self) -> None:
         port = _free_port()

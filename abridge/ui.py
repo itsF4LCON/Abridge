@@ -42,6 +42,8 @@ class UiState:
     mtag_enabled: bool = False
     mtag_name: str = "Steve"
     mtag_offset_y: int = 25
+    hype_enabled: bool = True
+    hype_caption: str = ""
 
 
 class AbridgeDesktopWindow:
@@ -61,6 +63,8 @@ class AbridgeDesktopWindow:
         on_reconnect: Callable[[], str],
         on_install_driver: Callable[[], tuple[bool, str]] | None = None,
         on_set_mtag: Callable[[bool, str, int], None] | None = None,
+        on_set_hype: Callable[[bool, str], None] | None = None,
+        on_trigger_hype: Callable[[], bool] | None = None,
         on_set_camera: Callable[[bool], None] | None = None,
         on_set_1080p: Callable[[bool], None] | None = None,
         on_set_torch: Callable[[bool], None] | None = None,
@@ -74,6 +78,8 @@ class AbridgeDesktopWindow:
         self._on_reconnect = on_reconnect
         self._on_install_driver = on_install_driver
         self._on_set_mtag = on_set_mtag
+        self._on_set_hype = on_set_hype
+        self._on_trigger_hype = on_trigger_hype
         self._on_set_camera = on_set_camera
         self._on_set_1080p = on_set_1080p
         self._on_set_torch = on_set_torch
@@ -595,6 +601,60 @@ class AbridgeDesktopWindow:
 
             mtag_name_var.trace_add("write", push_mtag)
             mtag_offset_var.trace_add("write", push_mtag)
+
+        # Hype Edit (Live Replay + Phonk Freeze Frame via F8)
+        if self._on_set_hype is not None:
+            section_label("HYPE EDIT (GLOBAL HOTKEY: F8)")
+            hype_row = tk.Frame(body, bg=PAPER)
+            hype_row.pack(fill="x", pady=(0, 6))
+
+            hype_btn = self._make_mono_btn(
+                hype_row,
+                "HYPE: ON" if self._state.hype_enabled else "HYPE: OFF",
+                lambda: None,
+                active=self._state.hype_enabled,
+                padx=12,
+                pady=5,
+            )
+            hype_cap_var = tk.StringVar(value=self._state.hype_caption)
+
+            def push_hype(*_args) -> None:
+                self._state.hype_caption = hype_cap_var.get().strip()
+                if self._on_set_hype is not None:
+                    self._on_set_hype(self._state.hype_enabled, self._state.hype_caption)
+
+            def toggle_hype() -> None:
+                self._state.hype_enabled = not self._state.hype_enabled
+                hype_btn.configure(text="HYPE: ON" if self._state.hype_enabled else "HYPE: OFF")
+                self._style_btn(hype_btn, active=self._state.hype_enabled)
+                push_hype()
+
+            hype_btn.configure(command=toggle_hype)
+            hype_btn.pack(side="left", padx=(0, 8))
+
+            tk.Entry(
+                hype_row,
+                textvariable=hype_cap_var,
+                font=MONO_FONT,
+                bg=PAPER_SOFT,
+                fg=INK,
+                insertbackground=INK,
+                relief="flat",
+                highlightthickness=1,
+                highlightbackground=PAPER_BORDER,
+                width=16,
+            ).pack(side="left", fill="x", expand=True, ipady=4)
+
+            if self._on_trigger_hype is not None:
+                self._make_mono_btn(
+                    hype_row,
+                    "TEST [F8]",
+                    lambda: self._on_trigger_hype() if self._on_trigger_hype else None,
+                    padx=10,
+                    pady=5,
+                ).pack(side="left", padx=(8, 0))
+
+            hype_cap_var.trace_add("write", push_hype)
 
         # Virtual Camera Driver
         section_label("VIRTUAL CAMERA")

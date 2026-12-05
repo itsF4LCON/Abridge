@@ -37,6 +37,8 @@ class AbridgeConfig:
     mtag_enabled: bool = False
     mtag_name: str = "Steve"
     mtag_offset_y: int = 25
+    hype_enabled: bool = True
+    hype_caption: str = ""
 
     @property
     def aspect_tuple(self) -> tuple[int, int]:
@@ -92,6 +94,8 @@ class AbridgeConfig:
         merged["mtag_enabled"] = bool(merged["mtag_enabled"])
         merged["mtag_name"] = str(merged["mtag_name"]).strip() or "Steve"
         merged["mtag_offset_y"] = int(merged["mtag_offset_y"])
+        merged["hype_enabled"] = bool(merged["hype_enabled"])
+        merged["hype_caption"] = str(merged["hype_caption"]).strip()
         return cls(**merged)
 
     def save(self, path: Path | str = DEFAULT_CONFIG_PATH) -> None:

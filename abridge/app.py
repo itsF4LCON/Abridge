@@ -13,6 +13,7 @@ from abridge.adb import setup_native_usb_bridge, setup_usb_bridge
 from abridge.config import AbridgeConfig, DEFAULT_CONFIG_PATH
 from abridge.driver import install_unity_capture_driver
 from abridge.h264_source import H264UsbSource
+from abridge.hype_edit import GlobalHotkeyListener, HypeEditEngine
 from abridge.nametag import NametagOverlay
 from abridge.server import PhoneBridgeServer
 from abridge.stream_source import StreamSource
@@ -89,6 +90,15 @@ def run_bridge(
     stop_event = threading.Event()
     reopen_vcam_event = threading.Event()
     nametag_overlay = NametagOverlay()
+    hype_engine = HypeEditEngine(fps=config.fps, buffer_seconds=3.0)
+
+    def trigger_hype_edit(caption: str | None = None) -> bool:
+        if not config.hype_enabled:
+            return False
+        return hype_engine.trigger(caption=caption or config.hype_caption or None)
+
+    hotkey_listener = GlobalHotkeyListener(on_trigger=lambda: trigger_hype_edit())
+    hotkey_listener.start()
 
     def vcam_pump() -> None:
         nonlocal latest_preview, vcam
@@ -123,12 +133,15 @@ def run_bridge(
                     mirror=config.mirror,
                     aspect_tuple=aspect,
                 )
-                if config.mtag_enabled:
+                if config.mtag_enabled and not hype_engine.is_playing:
                     nametag_overlay.apply(
                         preview_frame,
                         nametag=config.mtag_name,
                         offset_y=config.mtag_offset_y,
                     )
+
+                if config.hype_enabled:
+                    preview_frame = hype_engine.process(preview_frame)
 
                 with state_lock:
                     latest_preview = preview_frame
@@ -210,6 +223,13 @@ def run_bridge(
         if not enabled and was_enabled:
             nametag_overlay.reset()
 
+    def on_set_hype(enabled: bool, caption: str) -> None:
+        config.hype_enabled = enabled
+        config.hype_caption = caption
+        config.save(config_path)
+        if not enabled:
+            hype_engine.clear()
+
     def on_set_camera(front: bool) -> None:
         if h264_source is not None:
             h264_source.send_command("CAMERA:FRONT" if front else "CAMERA:BACK")
@@ -239,6 +259,8 @@ def run_bridge(
                 mtag_enabled=config.mtag_enabled,
                 mtag_name=config.mtag_name,
                 mtag_offset_y=config.mtag_offset_y,
+                hype_enabled=config.hype_enabled,
+                hype_caption=config.hype_caption,
             )
             window = AbridgeDesktopWindow(
                 initial_state=ui_state,
@@ -250,6 +272,8 @@ def run_bridge(
                 on_reconnect=on_reconnect,
                 on_install_driver=on_install_driver,
                 on_set_mtag=on_set_mtag,
+                on_set_hype=on_set_hype,
+                on_trigger_hype=trigger_hype_edit,
                 on_set_camera=on_set_camera if h264_source is not None else None,
                 on_set_1080p=on_set_1080p if h264_source is not None else None,
                 on_set_torch=on_set_torch if h264_source is not None else None,
@@ -262,6 +286,7 @@ def run_bridge(
     except KeyboardInterrupt:
         pass
     finally:
+        hotkey_listener.stop()
         stop_event.set()
         pump_thread.join(timeout=3.0)
         if vcam is not None:
