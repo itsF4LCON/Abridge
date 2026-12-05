@@ -15,6 +15,7 @@ def main() -> int:
     driver_dll = ROOT / "drivers" / "UnityCaptureFilter64.dll"
     phone_html = ROOT / "abridge" / "static" / "phone.html"
     yunet_model = ROOT / "models" / "face_detection_yunet_2023mar.onnx"
+    icon_file = ROOT / "assets_abridge.ico"
 
     required = [
         adb_dir / "adb.exe",
@@ -42,6 +43,7 @@ def main() -> int:
         "--windowed",
         "--name",
         "Abridge",
+        *(["--icon", str(icon_file)] if icon_file.is_file() else []),
         "--add-binary",
         f"{adb_dir / 'adb.exe'};platform-tools",
         "--add-binary",
@@ -62,6 +64,8 @@ def main() -> int:
         "av",
         "--collect-binaries",
         "pyvirtualcam",
+        "--collect-submodules",
+        "pystray",
         str(ROOT / "main.py"),
     ]
 

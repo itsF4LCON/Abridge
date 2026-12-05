@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image, ImageTk
 
 from abridge.config import ASPECT_RATIOS
+from abridge.tray import SystemTrayController, create_app_icon_image
 
 # Editorial paper-on-forest-dark palette
 FOREST_DARK = "#111513"
@@ -84,10 +85,20 @@ class AbridgeDesktopWindow:
         self._resizing_lock = False
         self._last_win_size = (0, 0)
         self._settings_win: tk.Toplevel | None = None
+        self._hidden_to_tray = False
 
         self.root = tk.Tk()
         self.root.title("Abridge")
         self.root.configure(bg=FOREST_DARK)
+        self._app_icon_photo = ImageTk.PhotoImage(create_app_icon_image(64))
+        self.root.iconphoto(True, self._app_icon_photo)
+
+        self._tray = SystemTrayController(
+            on_show=lambda: self.root.after(0, self._restore_from_tray),
+            on_settings=lambda: self.root.after(0, self._restore_and_open_settings),
+            on_quit=lambda: self.root.after(0, self._quit_app),
+        )
+        self._tray_active = self._tray.start()
 
         self._apply_window_size_for_aspect(center=True)
         self._build_layout()
@@ -245,12 +256,40 @@ class AbridgeDesktopWindow:
             btn.configure(bg=PAPER, fg=INK, activebackground=PAPER_SOFT, activeforeground=INK)
 
     def _bind_events(self) -> None:
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close_requested)
         self.root.bind("<Configure>", self._on_configure)
         self.root.bind("<KeyPress-s>", lambda _e: self._open_settings())
         self.root.bind("<KeyPress-S>", lambda _e: self._open_settings())
-        self.root.bind("<KeyPress-q>", lambda _e: self.root.destroy())
-        self.root.bind("<KeyPress-Q>", lambda _e: self.root.destroy())
-        self.root.bind("<Escape>", lambda _e: self.root.destroy())
+        self.root.bind("<KeyPress-q>", lambda _e: self._quit_app())
+        self.root.bind("<KeyPress-Q>", lambda _e: self._quit_app())
+        self.root.bind("<Escape>", lambda _e: self._on_close_requested())
+
+    def _on_close_requested(self) -> None:
+        """Minimize to system tray when closed, keeping the virtual webcam running."""
+        if self._tray_active:
+            if self._settings_win is not None and self._settings_win.winfo_exists():
+                self._settings_win.destroy()
+            self._hidden_to_tray = True
+            self.root.withdraw()
+        else:
+            self._quit_app()
+
+    def _restore_from_tray(self) -> None:
+        self._hidden_to_tray = False
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+
+    def _restore_and_open_settings(self) -> None:
+        self._restore_from_tray()
+        self._open_settings()
+
+    def _quit_app(self) -> None:
+        self._tray.stop()
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
 
     def _on_configure(self, event: tk.Event) -> None:
         """Enforce the selected locked aspect ratio when dragging window edges/corners."""
@@ -609,11 +648,18 @@ class AbridgeDesktopWindow:
         close_btn = self._make_mono_btn(conn_row, "DONE", win.destroy, active=True, padx=18, pady=6)
         close_btn.pack(side="right")
 
+        quit_btn = self._make_mono_btn(conn_row, "QUIT APP", self._quit_app, padx=12, pady=6)
+        quit_btn.pack(side="right", padx=(0, 8))
+
         conn_status.pack(fill="x", pady=(8, 0))
 
         win.bind("<Escape>", lambda _e: win.destroy())
 
     def _tick(self) -> None:
+        if self._hidden_to_tray:
+            self.root.after(200, self._tick)
+            return
+
         frame, connected = self._get_frame()
         cw = max(2, self._canvas.winfo_width())
         ch = max(2, self._canvas.winfo_height())
@@ -649,4 +695,7 @@ class AbridgeDesktopWindow:
 
     def run(self) -> None:
         self.root.after(30, self._tick)
-        self.root.mainloop()
+        try:
+            self.root.mainloop()
+        finally:
+            self._tray.stop()
