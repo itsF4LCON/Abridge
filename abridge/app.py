@@ -13,6 +13,7 @@ from abridge.adb import setup_native_usb_bridge, setup_usb_bridge
 from abridge.config import AbridgeConfig, DEFAULT_CONFIG_PATH
 from abridge.driver import install_unity_capture_driver
 from abridge.h264_source import H264UsbSource
+from abridge.nametag import NametagOverlay
 from abridge.server import PhoneBridgeServer
 from abridge.stream_source import StreamSource
 from abridge.ui import AbridgeDesktopWindow, UiState
@@ -86,6 +87,7 @@ def run_bridge(
     latest_preview: np.ndarray | None = None
     stop_event = threading.Event()
     blank_frame = np.full((config.height, config.width, 3), 17, dtype=np.uint8)
+    nametag_overlay = NametagOverlay()
 
     def vcam_pump() -> None:
         nonlocal latest_preview
@@ -101,17 +103,24 @@ def run_bridge(
                     mirror=config.mirror,
                     aspect_tuple=aspect,
                 )
+                if config.mtag_enabled:
+                    nametag_overlay.apply(
+                        preview_frame,
+                        nametag=config.mtag_name,
+                        offset_y=config.mtag_offset_y,
+                    )
+
                 with state_lock:
                     latest_preview = preview_frame
 
                 if vcam is not None and vcam.is_active:
                     vcam_frame = transform_frame(
-                        raw,
+                        preview_frame,
                         target_width=config.width,
                         target_height=config.height,
-                        rotation=config.rotation,
-                        mirror=config.mirror,
-                        aspect_ratio=aspect,
+                        rotation=0,
+                        mirror=False,
+                        aspect_ratio=None,
                     )
                     vcam.send(vcam_frame)
             else:
@@ -174,6 +183,15 @@ def run_bridge(
             return True, vcam.device_name
         return False, "Driver registered — restart Abridge to activate."
 
+    def on_set_mtag(enabled: bool, name: str, offset_y: int) -> None:
+        was_enabled = config.mtag_enabled
+        config.mtag_enabled = enabled
+        config.mtag_name = name
+        config.mtag_offset_y = offset_y
+        config.save(config_path)
+        if not enabled and was_enabled:
+            nametag_overlay.reset()
+
     def on_set_camera(front: bool) -> None:
         if h264_source is not None:
             h264_source.send_command("CAMERA:FRONT" if front else "CAMERA:BACK")
@@ -196,6 +214,9 @@ def run_bridge(
                 is_1080p=(config.width >= 1920),
                 torch_on=False,
                 vcam_device=vcam.device_name if (vcam is not None and vcam.is_active) else "",
+                mtag_enabled=config.mtag_enabled,
+                mtag_name=config.mtag_name,
+                mtag_offset_y=config.mtag_offset_y,
             )
             window = AbridgeDesktopWindow(
                 initial_state=ui_state,
@@ -206,6 +227,7 @@ def run_bridge(
                 on_set_mirror=on_set_mirror,
                 on_reconnect=on_reconnect,
                 on_install_driver=on_install_driver,
+                on_set_mtag=on_set_mtag,
                 on_set_camera=on_set_camera if h264_source is not None else None,
                 on_set_1080p=on_set_1080p if h264_source is not None else None,
                 on_set_torch=on_set_torch if h264_source is not None else None,

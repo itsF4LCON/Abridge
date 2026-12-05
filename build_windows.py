@@ -14,6 +14,7 @@ def main() -> int:
     apk_path = ROOT / "dist" / "abridge-cam.apk"
     driver_dll = ROOT / "drivers" / "UnityCaptureFilter64.dll"
     phone_html = ROOT / "abridge" / "static" / "phone.html"
+    yunet_model = ROOT / "models" / "face_detection_yunet_2023mar.onnx"
 
     required = [
         adb_dir / "adb.exe",
@@ -22,6 +23,7 @@ def main() -> int:
         apk_path,
         driver_dll,
         phone_html,
+        yunet_model,
     ]
     missing = [str(p) for p in required if not p.is_file()]
     if missing:
@@ -52,6 +54,8 @@ def main() -> int:
         f"{driver_dll};drivers",
         "--add-data",
         f"{phone_html};abridge/static",
+        "--add-data",
+        f"{yunet_model};models",
         "--collect-submodules",
         "av",
         "--collect-binaries",

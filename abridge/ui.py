@@ -38,6 +38,9 @@ class UiState:
     is_1080p: bool
     torch_on: bool
     vcam_device: str = ""
+    mtag_enabled: bool = False
+    mtag_name: str = "Steve"
+    mtag_offset_y: int = 25
 
 
 class AbridgeDesktopWindow:
@@ -56,6 +59,7 @@ class AbridgeDesktopWindow:
         on_set_mirror: Callable[[bool], None],
         on_reconnect: Callable[[], str],
         on_install_driver: Callable[[], tuple[bool, str]] | None = None,
+        on_set_mtag: Callable[[bool, str, int], None] | None = None,
         on_set_camera: Callable[[bool], None] | None = None,
         on_set_1080p: Callable[[bool], None] | None = None,
         on_set_torch: Callable[[bool], None] | None = None,
@@ -68,6 +72,7 @@ class AbridgeDesktopWindow:
         self._on_set_mirror = on_set_mirror
         self._on_reconnect = on_reconnect
         self._on_install_driver = on_install_driver
+        self._on_set_mtag = on_set_mtag
         self._on_set_camera = on_set_camera
         self._on_set_1080p = on_set_1080p
         self._on_set_torch = on_set_torch
@@ -472,6 +477,85 @@ class AbridgeDesktopWindow:
 
             torch_btn.configure(command=toggle_torch)
             torch_btn.pack(side="left", padx=(0, 8))
+
+        # Built-in Mtag Nametag Overlay
+        if self._on_set_mtag is not None:
+            section_label("NAMETAG (MTAG)")
+            mtag_top = tk.Frame(body, bg=PAPER)
+            mtag_top.pack(fill="x", pady=(0, 6))
+
+            mtag_toggle_btn = self._make_mono_btn(
+                mtag_top,
+                "MTAG: ON" if self._state.mtag_enabled else "MTAG: OFF",
+                lambda: None,
+                active=self._state.mtag_enabled,
+                padx=12,
+                pady=5,
+            )
+            mtag_name_var = tk.StringVar(value=self._state.mtag_name)
+            mtag_offset_var = tk.IntVar(value=self._state.mtag_offset_y)
+
+            def push_mtag(*_args) -> None:
+                name = mtag_name_var.get().strip() or self._state.mtag_name
+                self._state.mtag_name = name
+                self._state.mtag_offset_y = int(mtag_offset_var.get())
+                if self._on_set_mtag is not None:
+                    self._on_set_mtag(
+                        self._state.mtag_enabled,
+                        self._state.mtag_name,
+                        self._state.mtag_offset_y,
+                    )
+
+            def toggle_mtag() -> None:
+                self._state.mtag_enabled = not self._state.mtag_enabled
+                mtag_toggle_btn.configure(
+                    text="MTAG: ON" if self._state.mtag_enabled else "MTAG: OFF"
+                )
+                self._style_btn(mtag_toggle_btn, active=self._state.mtag_enabled)
+                push_mtag()
+
+            mtag_toggle_btn.configure(command=toggle_mtag)
+            mtag_toggle_btn.pack(side="left", padx=(0, 8))
+
+            mtag_entry = tk.Entry(
+                mtag_top,
+                textvariable=mtag_name_var,
+                font=MONO_BOLD,
+                bg=PAPER_SOFT,
+                fg=INK,
+                insertbackground=INK,
+                relief="flat",
+                highlightthickness=1,
+                highlightbackground=INK,
+                width=18,
+            )
+            mtag_entry.pack(side="left", fill="x", expand=True, ipady=4)
+
+            mtag_height_row = tk.Frame(body, bg=PAPER)
+            mtag_height_row.pack(fill="x")
+            tk.Label(
+                mtag_height_row,
+                text="HEIGHT",
+                bg=PAPER,
+                fg=INK_MUTED,
+                font=MONO_SMALL,
+            ).pack(side="left", padx=(0, 8))
+            tk.Scale(
+                mtag_height_row,
+                from_=-30,
+                to=150,
+                orient="horizontal",
+                variable=mtag_offset_var,
+                bg=PAPER,
+                fg=INK,
+                troughcolor=PAPER_SOFT,
+                highlightthickness=0,
+                font=MONO_SMALL,
+                length=200,
+            ).pack(side="left", fill="x", expand=True)
+
+            mtag_name_var.trace_add("write", push_mtag)
+            mtag_offset_var.trace_add("write", push_mtag)
 
         # Virtual Camera Driver
         section_label("VIRTUAL CAMERA")

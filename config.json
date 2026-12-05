@@ -2,13 +2,16 @@
   "mode": "native",
   "host": "127.0.0.1",
   "port": 9000,
-  "width": 1920,
-  "height": 1080,
+  "width": 1280,
+  "height": 720,
   "aspect_ratio": "16:9",
   "fps": 30,
   "rotation": 0,
   "mirror": false,
   "virtual_cam": true,
   "show_preview": true,
-  "stream_url": ""
+  "stream_url": "",
+  "mtag_enabled": false,
+  "mtag_name": "Steve",
+  "mtag_offset_y": 25
 }

@@ -18,6 +18,7 @@ import numpy as np
 
 from abridge.config import AbridgeConfig
 from abridge.h264_source import H264UsbSource
+from abridge.nametag import NametagOverlay
 from abridge.server import PhoneBridgeServer
 from abridge.virtual_cam import crop_to_aspect, transform_frame
 
@@ -79,6 +80,12 @@ class TestAbridge(unittest.TestCase):
         self.assertEqual(sq.shape, (1080, 1080, 3))
         four_three = crop_to_aspect(src, 4, 3)
         self.assertEqual(four_three.shape, (1080, 1440, 3))
+
+    def test_builtin_mtag_overlay_runs_cleanly(self) -> None:
+        overlay = NametagOverlay()
+        blank = np.zeros((480, 640, 3), dtype=np.uint8)
+        out = overlay.apply(blank, "itsF4LCON", offset_y=25)
+        self.assertEqual(out.shape, (480, 640, 3))
 
     def test_h264_usb_source_decodes_tcp_stream_and_sends_commands(self) -> None:
         port = _free_port()

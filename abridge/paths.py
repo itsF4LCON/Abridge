@@ -64,6 +64,10 @@ def get_bundled_driver_dll() -> Path:
     return get_bundle_dir() / "drivers" / "UnityCaptureFilter64.dll"
 
 
+def get_bundled_yunet_model() -> Path:
+    return get_bundle_dir() / "models" / "face_detection_yunet_2023mar.onnx"
+
+
 def get_phone_html() -> Path:
     candidates = [
         get_bundle_dir() / "abridge" / "static" / "phone.html",

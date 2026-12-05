@@ -34,6 +34,9 @@ class AbridgeConfig:
     virtual_cam: bool = True
     show_preview: bool = True
     stream_url: str = ""
+    mtag_enabled: bool = False
+    mtag_name: str = "Steve"
+    mtag_offset_y: int = 25
 
     @property
     def aspect_tuple(self) -> tuple[int, int]:
@@ -70,6 +73,9 @@ class AbridgeConfig:
         merged["virtual_cam"] = bool(merged["virtual_cam"])
         merged["show_preview"] = bool(merged["show_preview"])
         merged["stream_url"] = str(merged["stream_url"]).strip()
+        merged["mtag_enabled"] = bool(merged["mtag_enabled"])
+        merged["mtag_name"] = str(merged["mtag_name"]).strip() or "Steve"
+        merged["mtag_offset_y"] = int(merged["mtag_offset_y"])
         return cls(**merged)
 
     def save(self, path: Path | str = DEFAULT_CONFIG_PATH) -> None:
