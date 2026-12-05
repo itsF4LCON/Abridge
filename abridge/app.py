@@ -133,7 +133,7 @@ def run_bridge(
                     mirror=config.mirror,
                     aspect_tuple=aspect,
                 )
-                if config.mtag_enabled and not hype_engine.is_playing:
+                if config.mtag_enabled:
                     nametag_overlay.apply(
                         preview_frame,
                         nametag=config.mtag_name,
