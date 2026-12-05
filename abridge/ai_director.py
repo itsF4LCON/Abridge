@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import collections
 import json
 import os
+import random
 import re
 import threading
 import time
@@ -18,6 +20,7 @@ import cv2
 import numpy as np
 
 from abridge.hype_edit import list_reaction_files
+from abridge.paths import get_reactions_dirs
 
 GEMINI_MODELS = (
     "gemini-3.1-flash-lite",
@@ -47,13 +50,29 @@ def _humanize_reaction_label(path: Path) -> str:
     return cleaned[:60]
 
 
-def build_reaction_catalog(files: list[Path]) -> str:
+def _load_catalog_labels() -> dict[str, str]:
+    """Load optional AI-generated descriptions from reactions/catalog.json."""
+    for folder in get_reactions_dirs():
+        cat_path = folder / "catalog.json"
+        if cat_path.is_file():
+            try:
+                raw = json.loads(cat_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return {str(k): str(v) for k, v in raw.items()}
+            except (OSError, json.JSONDecodeError):
+                pass
+    return {}
+
+
+def build_reaction_catalog(files: list[Path], catalog_labels: dict[str, str] | None = None) -> str:
     """Build a compact numbered catalog of available reaction memes for the AI prompt."""
     if not files:
         return "(no reaction memes available)"
+    labels = _load_catalog_labels() if catalog_labels is None else catalog_labels
     lines = []
     for idx, p in enumerate(files, start=1):
-        lines.append(f"{idx}: {_humanize_reaction_label(p)}")
+        desc = labels.get(p.name) or _humanize_reaction_label(p)
+        lines.append(f"{idx}: {desc}")
     return "\n".join(lines)
 
 
@@ -117,7 +136,10 @@ def parse_director_decision(raw_text: str, reaction_files: list[Path]) -> Direct
     )
 
 
-def _build_prompt(catalog_text: str) -> str:
+def _build_prompt(catalog_text: str, recent_ids: list[int] | None = None) -> str:
+    avoid_line = ""
+    if recent_ids:
+        avoid_line = f"Avoid repeating these recently used reaction_ids so edits stay fresh: {recent_ids}.\n"
     return (
         "You are an unhinged, hilarious TikTok hype-man AI director watching a streamer's webcam.\n"
         "You are given 3 chronological frames from the last 2.5 seconds.\n"
@@ -128,6 +150,7 @@ def _build_prompt(catalog_text: str) -> str:
         "If something clip-worthy happened, set trigger=true, write a short punchy unhinged hype caption "
         "(2-6 words, e.g. 'HE FLIPPED A PEN!!!???!!', 'JAWLINE CHECK?!', 'BRO SIPPED WATER LIKE THAT'), "
         "pick clip_seconds (1.0 to 2.4), and pick the best matching reaction_id from this meme list:\n"
+        f"{avoid_line}"
         f"{catalog_text}\n\n"
         'Respond ONLY with JSON: {"trigger": true/false, "caption": "...", "clip_seconds": 1.5, "reaction_id": 1}'
     )
@@ -228,6 +251,7 @@ class AIHypeDirector:
         self.last_status: str = "AI off"
 
         self._last_trigger_time: float = 0.0
+        self._recent_reaction_ids: collections.deque[int] = collections.deque(maxlen=12)
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -304,7 +328,10 @@ class AIHypeDirector:
                 continue
 
             reaction_files = list_reaction_files()
-            prompt = _build_prompt(build_reaction_catalog(reaction_files))
+            prompt = _build_prompt(
+                build_reaction_catalog(reaction_files),
+                recent_ids=list(self._recent_reaction_ids),
+            )
 
             try:
                 if backend == "gemini":
@@ -322,10 +349,29 @@ class AIHypeDirector:
                 continue
 
             if decision.trigger and decision.caption:
+                chosen_file = decision.reaction_file
+                if reaction_files:
+                    chosen_idx = (
+                        reaction_files.index(chosen_file) + 1
+                        if chosen_file in reaction_files
+                        else None
+                    )
+                    if chosen_idx is None or (
+                        chosen_idx in self._recent_reaction_ids
+                        and len(reaction_files) > len(self._recent_reaction_ids)
+                    ):
+                        fresh = [
+                            i for i in range(1, len(reaction_files) + 1)
+                            if i not in self._recent_reaction_ids
+                        ]
+                        chosen_idx = random.choice(fresh)
+                        chosen_file = reaction_files[chosen_idx - 1]
+                    self._recent_reaction_ids.append(chosen_idx)
+
                 triggered = self._on_trigger(
                     decision.caption,
                     decision.clip_seconds,
-                    decision.reaction_file,
+                    chosen_file,
                 )
                 if triggered:
                     self._last_trigger_time = time.monotonic()
