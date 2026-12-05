@@ -75,25 +75,45 @@ def run_bridge(
         source.start()
         print(f"[Abridge] Listening on {config.host}:{config.port}")
 
+    out_w, out_h = config.output_dimensions
     vcam: VirtualWebcam | None = None
     if config.virtual_cam:
-        vcam = VirtualWebcam(width=config.width, height=config.height, fps=config.fps)
+        vcam = VirtualWebcam(width=out_w, height=out_h, fps=config.fps)
         if vcam.open():
-            print(f"[Abridge] Virtual webcam active: {vcam.device_name}")
+            print(f"[Abridge] Virtual webcam active: {vcam.device_name} ({out_w}x{out_h})")
         else:
             print(f"[Abridge] Virtual webcam unavailable: {vcam.error}")
 
     state_lock = threading.Lock()
     latest_preview: np.ndarray | None = None
     stop_event = threading.Event()
-    blank_frame = np.full((config.height, config.width, 3), 17, dtype=np.uint8)
+    reopen_vcam_event = threading.Event()
     nametag_overlay = NametagOverlay()
 
     def vcam_pump() -> None:
-        nonlocal latest_preview
+        nonlocal latest_preview, vcam
         interval = 1.0 / max(1, config.fps)
+        cur_w, cur_h = config.output_dimensions
+        blank_frame = np.full((cur_h, cur_w, 3), 17, dtype=np.uint8)
+
         while not stop_event.is_set():
             t0 = time.monotonic()
+
+            if reopen_vcam_event.is_set():
+                reopen_vcam_event.clear()
+                new_w, new_h = config.output_dimensions
+                if (new_w, new_h) != (cur_w, cur_h) and config.virtual_cam:
+                    if vcam is not None:
+                        vcam.close()
+                    candidate = VirtualWebcam(width=new_w, height=new_h, fps=config.fps)
+                    if candidate.open():
+                        vcam = candidate
+                        cur_w, cur_h = new_w, new_h
+                        blank_frame = np.full((cur_h, cur_w, 3), 17, dtype=np.uint8)
+                        print(f"[Abridge] Virtual webcam resized: {vcam.device_name} ({cur_w}x{cur_h})")
+                    else:
+                        vcam = None
+
             raw, _ = source.get_latest_frame()
             if raw is not None:
                 aspect = config.aspect_tuple
@@ -114,13 +134,10 @@ def run_bridge(
                     latest_preview = preview_frame
 
                 if vcam is not None and vcam.is_active:
-                    vcam_frame = transform_frame(
+                    vcam_frame = cv2.resize(
                         preview_frame,
-                        target_width=config.width,
-                        target_height=config.height,
-                        rotation=0,
-                        mirror=False,
-                        aspect_ratio=None,
+                        (cur_w, cur_h),
+                        interpolation=cv2.INTER_LINEAR,
                     )
                     vcam.send(vcam_frame)
             else:
@@ -145,6 +162,7 @@ def run_bridge(
     def on_set_aspect(ratio: str) -> None:
         config.aspect_ratio = ratio
         config.save(config_path)
+        reopen_vcam_event.set()
 
     def on_set_rotation(deg: int) -> None:
         config.rotation = deg
@@ -197,8 +215,12 @@ def run_bridge(
             h264_source.send_command("CAMERA:FRONT" if front else "CAMERA:BACK")
 
     def on_set_1080p(full_hd: bool) -> None:
+        config.width = 1920 if full_hd else 1280
+        config.height = 1080 if full_hd else 720
+        config.save(config_path)
         if h264_source is not None:
             h264_source.send_command("RES:1080P" if full_hd else "RES:720P")
+        reopen_vcam_event.set()
 
     def on_set_torch(on: bool) -> None:
         if h264_source is not None:

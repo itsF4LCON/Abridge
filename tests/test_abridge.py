@@ -80,6 +80,11 @@ class TestAbridge(unittest.TestCase):
         self.assertEqual(sq.shape, (1080, 1080, 3))
         four_three = crop_to_aspect(src, 4, 3)
         self.assertEqual(four_three.shape, (1080, 1440, 3))
+        self.assertEqual(AbridgeConfig(aspect_ratio="16:9", width=1280, height=720).output_dimensions, (1280, 720))
+        self.assertEqual(AbridgeConfig(aspect_ratio="4:3", width=1280, height=720).output_dimensions, (960, 720))
+        self.assertEqual(AbridgeConfig(aspect_ratio="1:1", width=1280, height=720).output_dimensions, (720, 720))
+        self.assertEqual(AbridgeConfig(aspect_ratio="9:16", width=1280, height=720).output_dimensions, (720, 1280))
+        self.assertEqual(AbridgeConfig(aspect_ratio="1:1", width=1920, height=1080).output_dimensions, (1080, 1080))
 
     def test_builtin_mtag_overlay_runs_cleanly(self) -> None:
         overlay = NametagOverlay()

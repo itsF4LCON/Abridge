@@ -42,6 +42,22 @@ class AbridgeConfig:
     def aspect_tuple(self) -> tuple[int, int]:
         return ASPECT_RATIOS.get(self.aspect_ratio, (16, 9))
 
+    @property
+    def output_dimensions(self) -> tuple[int, int]:
+        """Exact virtual webcam (width, height) matching aspect_ratio with zero black bars."""
+        base = 1080 if (self.width >= 1920 or self.height >= 1080) else 720
+        aw, ah = self.aspect_tuple
+        if aw >= ah:
+            out_h = base
+            out_w = int(round(base * (aw / float(ah))))
+        else:
+            out_w = base
+            out_h = int(round(base * (ah / float(aw))))
+        # Ensure even pixel dimensions for all video/virtual-cam pipelines.
+        out_w = max(2, out_w - (out_w % 2))
+        out_h = max(2, out_h - (out_h % 2))
+        return out_w, out_h
+
     @classmethod
     def load(cls, path: Path | str = DEFAULT_CONFIG_PATH) -> AbridgeConfig:
         config_path = Path(path)
