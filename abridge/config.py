@@ -39,6 +39,10 @@ class AbridgeConfig:
     mtag_offset_y: int = 25
     hype_enabled: bool = True
     hype_caption: str = ""
+    ai_director_enabled: bool = False
+    ai_backend: str = "gemini"  # "gemini" or "ollama"
+    ai_api_key: str = ""
+    ai_ollama_model: str = "qwen2.5vl:3b"
 
     @property
     def aspect_tuple(self) -> tuple[int, int]:
@@ -96,6 +100,11 @@ class AbridgeConfig:
         merged["mtag_offset_y"] = int(merged["mtag_offset_y"])
         merged["hype_enabled"] = bool(merged["hype_enabled"])
         merged["hype_caption"] = str(merged["hype_caption"]).strip()
+        merged["ai_director_enabled"] = bool(merged["ai_director_enabled"])
+        backend = str(merged["ai_backend"]).strip().lower()
+        merged["ai_backend"] = backend if backend in ("gemini", "ollama") else "gemini"
+        merged["ai_api_key"] = str(merged["ai_api_key"]).strip()
+        merged["ai_ollama_model"] = str(merged["ai_ollama_model"]).strip() or "qwen2.5vl:3b"
         return cls(**merged)
 
     def save(self, path: Path | str = DEFAULT_CONFIG_PATH) -> None:

@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from abridge.adb import setup_native_usb_bridge, setup_usb_bridge
+from abridge.ai_director import AIHypeDirector
 from abridge.config import AbridgeConfig, DEFAULT_CONFIG_PATH
 from abridge.driver import install_unity_capture_driver
 from abridge.h264_source import H264UsbSource
@@ -92,13 +93,38 @@ def run_bridge(
     nametag_overlay = NametagOverlay()
     hype_engine = HypeEditEngine(fps=config.fps, buffer_seconds=3.0)
 
-    def trigger_hype_edit(caption: str | None = None) -> bool:
+    def trigger_hype_edit(
+        caption: str | None = None,
+        clip_seconds: float = 1.5,
+        reaction_file: Path | None = None,
+    ) -> bool:
         if not config.hype_enabled:
             return False
-        return hype_engine.trigger(caption=caption or config.hype_caption or None)
+        return hype_engine.trigger(
+            caption=caption or config.hype_caption or None,
+            clip_seconds=clip_seconds,
+            reaction_file=reaction_file,
+        )
 
     hotkey_listener = GlobalHotkeyListener(on_trigger=lambda: trigger_hype_edit())
     hotkey_listener.start()
+
+    ai_director = AIHypeDirector(
+        get_buffer=hype_engine.get_buffer_snapshot,
+        is_edit_playing=lambda: hype_engine.is_playing,
+        on_trigger=lambda cap, secs, rfile: trigger_hype_edit(
+            caption=cap,
+            clip_seconds=secs,
+            reaction_file=rfile,
+        ),
+    )
+    ai_director.configure(
+        enabled=config.ai_director_enabled,
+        backend=config.ai_backend,
+        api_key=config.ai_api_key,
+        ollama_model=config.ai_ollama_model,
+    )
+    ai_director.start()
 
     def vcam_pump() -> None:
         nonlocal latest_preview, vcam
@@ -230,6 +256,19 @@ def run_bridge(
         if not enabled:
             hype_engine.clear()
 
+    def on_set_ai(enabled: bool, backend: str, api_key: str, ollama_model: str) -> None:
+        config.ai_director_enabled = enabled
+        config.ai_backend = backend
+        config.ai_api_key = api_key
+        config.ai_ollama_model = ollama_model
+        config.save(config_path)
+        ai_director.configure(
+            enabled=enabled,
+            backend=backend,
+            api_key=api_key,
+            ollama_model=ollama_model,
+        )
+
     def on_set_camera(front: bool) -> None:
         if h264_source is not None:
             h264_source.send_command("CAMERA:FRONT" if front else "CAMERA:BACK")
@@ -261,6 +300,11 @@ def run_bridge(
                 mtag_offset_y=config.mtag_offset_y,
                 hype_enabled=config.hype_enabled,
                 hype_caption=config.hype_caption,
+                ai_director_enabled=config.ai_director_enabled,
+                ai_backend=config.ai_backend,
+                ai_api_key=config.ai_api_key,
+                ai_ollama_model=config.ai_ollama_model,
+                ai_status=ai_director.last_status,
             )
             window = AbridgeDesktopWindow(
                 initial_state=ui_state,
@@ -274,6 +318,8 @@ def run_bridge(
                 on_set_mtag=on_set_mtag,
                 on_set_hype=on_set_hype,
                 on_trigger_hype=trigger_hype_edit,
+                on_set_ai=on_set_ai,
+                get_ai_status=lambda: ai_director.last_status,
                 on_set_camera=on_set_camera if h264_source is not None else None,
                 on_set_1080p=on_set_1080p if h264_source is not None else None,
                 on_set_torch=on_set_torch if h264_source is not None else None,
@@ -286,6 +332,7 @@ def run_bridge(
     except KeyboardInterrupt:
         pass
     finally:
+        ai_director.stop()
         hotkey_listener.stop()
         stop_event.set()
         pump_thread.join(timeout=3.0)

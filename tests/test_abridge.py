@@ -16,6 +16,7 @@ import av
 import cv2
 import numpy as np
 
+from abridge.ai_director import build_reaction_catalog, parse_director_decision
 from abridge.config import AbridgeConfig
 from abridge.h264_source import H264UsbSource
 from abridge.hype_edit import HypeEditEngine
@@ -112,6 +113,19 @@ class TestAbridge(unittest.TestCase):
 
         self.assertGreater(played, 30)
         self.assertFalse(engine.is_playing)
+
+    def test_ai_director_parses_json_and_picks_reaction(self) -> None:
+        files = [Path("01_123_Pinpagina_JJba_Meme.jpg"), Path("02_456_Pinpagina_Does_he_know.jpg")]
+        catalog = build_reaction_catalog(files)
+        self.assertIn("1: JJba Meme", catalog)
+        self.assertIn("2: Does he know", catalog)
+
+        raw = '```json\n{"trigger": true, "caption": "HE FLIPPED A PEN!!!???!!", "clip_seconds": 1.8, "reaction_id": 2}\n```'
+        dec = parse_director_decision(raw, files)
+        self.assertTrue(dec.trigger)
+        self.assertEqual(dec.caption, "HE FLIPPED A PEN!!!???!!")
+        self.assertAlmostEqual(dec.clip_seconds, 1.8)
+        self.assertEqual(dec.reaction_file, files[1])
 
     def test_h264_usb_source_decodes_tcp_stream_and_sends_commands(self) -> None:
         port = _free_port()

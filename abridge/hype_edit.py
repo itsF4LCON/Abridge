@@ -166,21 +166,34 @@ def _fit_reaction_to_card(bgr: np.ndarray, card_w: int, card_h: int) -> np.ndarr
     return _crop_face_centered(bgr, card_w, card_h, face_center=None, face_zoom=1.0)
 
 
-def _load_random_reaction_frames(card_w: int, card_h: int, max_frames: int = 36) -> list[np.ndarray]:
-    """Load a random reaction GIF, WebP, or image from reactions/ as BGR frames sized to (card_w, card_h)."""
+def list_reaction_files() -> list[Path]:
+    """Return sorted list of all reaction image/GIF files in reactions/."""
     files: list[Path] = []
     for folder in get_reactions_dirs():
         if folder.is_dir():
-            for p in folder.rglob("*"):
+            for p in sorted(folder.rglob("*")):
                 if p.is_file() and p.suffix.lower() in REACTION_EXTS:
                     files.append(p)
             if files:
                 break
+    return files
 
-    if not files:
-        return []
 
-    chosen = random.choice(files)
+def _load_reaction_frames(
+    card_w: int,
+    card_h: int,
+    reaction_file: Path | None = None,
+    max_frames: int = 36,
+) -> list[np.ndarray]:
+    """Load a specific or random reaction GIF, WebP, or image as BGR frames sized to (card_w, card_h)."""
+    if reaction_file is not None and reaction_file.is_file():
+        chosen = reaction_file
+    else:
+        files = list_reaction_files()
+        if not files:
+            return []
+        chosen = random.choice(files)
+
     frames: list[np.ndarray] = []
     try:
         with Image.open(chosen) as img:
@@ -285,7 +298,17 @@ class HypeEditEngine:
 
         return _composite_card(live_frame, card, progress=progress, slide_t=slide_t)
 
-    def trigger(self, caption: str | None = None) -> bool:
+    def get_buffer_snapshot(self) -> list[np.ndarray]:
+        """Return a shallow snapshot list of recent buffered frames for the AI Director."""
+        with self._lock:
+            return list(self._ring)
+
+    def trigger(
+        self,
+        caption: str | None = None,
+        clip_seconds: float = 1.5,
+        reaction_file: Path | None = None,
+    ) -> bool:
         """Build and queue a face-tracked 4:3 hype edit + reaction clip from the rolling buffer."""
         with self._lock:
             if self._playback:
@@ -296,7 +319,13 @@ class HypeEditEngine:
             return False
 
         chosen_caption = (caption or "").strip() or random.choice(DEFAULT_HYPE_CAPTIONS)
-        sequence = self._build_edit_sequence(frames, chosen_caption)
+        clamped_seconds = max(0.7, min(2.6, float(clip_seconds)))
+        sequence = self._build_edit_sequence(
+            frames,
+            chosen_caption,
+            clip_seconds=clamped_seconds,
+            reaction_file=reaction_file,
+        )
 
         with self._lock:
             self._playback = collections.deque(sequence)
@@ -372,6 +401,8 @@ class HypeEditEngine:
         self,
         frames: list[np.ndarray],
         caption: str,
+        clip_seconds: float = 1.5,
+        reaction_file: Path | None = None,
     ) -> list[tuple[np.ndarray, float, float]]:
         """Build 4:3 card: face-tracked slow-mo -> flash -> phonk freeze -> reaction GIF/meme cut."""
         fh, fw = frames[-1].shape[:2]
@@ -387,7 +418,7 @@ class HypeEditEngine:
 
         peak_offset = min(len(frames) - 1, max(3, int(self.fps * 0.30)))
         peak_idx = len(frames) - 1 - peak_offset
-        start_idx = max(0, peak_idx - int(self.fps * 1.5))
+        start_idx = max(0, peak_idx - int(self.fps * clip_seconds))
         clip = frames[start_idx : peak_idx + 1] or frames[-1:]
 
         # Face-track across the clip so you're always centered inside the 4:3 crop!
@@ -399,8 +430,8 @@ class HypeEditEngine:
 
         raw_cards: list[np.ndarray] = []
 
-        # Phase 1: Face-tracked speed-ramped replay into slow-mo (~0.9s)
-        ramp_steps = max(15, int(self.fps * 0.90))
+        # Phase 1: Face-tracked speed-ramped replay into slow-mo scaled to clip_seconds
+        ramp_steps = max(14, int(self.fps * min(1.3, clip_seconds * 0.62)))
         n = len(cards)
         for i in range(ramp_steps):
             t = i / max(1.0, float(ramp_steps - 1))
@@ -429,8 +460,8 @@ class HypeEditEngine:
             zoom = 1.15 - 0.04 * t
             raw_cards.append(_apply_zoom(styled, zoom, dx=dx, dy=dy))
 
-        # Phase 4: Cut to a random reaction GIF / meme from reactions/ (~1.0s)
-        reaction_frames = _load_random_reaction_frames(card_w, card_h)
+        # Phase 4: Cut to the chosen (or random) reaction GIF / meme from reactions/ (~1.0s)
+        reaction_frames = _load_reaction_frames(card_w, card_h, reaction_file=reaction_file)
         if reaction_frames:
             raw_cards.append(white)  # punchy 1-frame cut flash
             react_steps = max(20, int(self.fps * 1.0))

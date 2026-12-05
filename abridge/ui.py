@@ -44,6 +44,11 @@ class UiState:
     mtag_offset_y: int = 25
     hype_enabled: bool = True
     hype_caption: str = ""
+    ai_director_enabled: bool = False
+    ai_backend: str = "gemini"
+    ai_api_key: str = ""
+    ai_ollama_model: str = "qwen2.5vl:3b"
+    ai_status: str = "AI off"
 
 
 class AbridgeDesktopWindow:
@@ -65,6 +70,8 @@ class AbridgeDesktopWindow:
         on_set_mtag: Callable[[bool, str, int], None] | None = None,
         on_set_hype: Callable[[bool, str], None] | None = None,
         on_trigger_hype: Callable[[], bool] | None = None,
+        on_set_ai: Callable[[bool, str, str, str], None] | None = None,
+        get_ai_status: Callable[[], str] | None = None,
         on_set_camera: Callable[[bool], None] | None = None,
         on_set_1080p: Callable[[bool], None] | None = None,
         on_set_torch: Callable[[bool], None] | None = None,
@@ -80,6 +87,8 @@ class AbridgeDesktopWindow:
         self._on_set_mtag = on_set_mtag
         self._on_set_hype = on_set_hype
         self._on_trigger_hype = on_trigger_hype
+        self._on_set_ai = on_set_ai
+        self._get_ai_status = get_ai_status
         self._on_set_camera = on_set_camera
         self._on_set_1080p = on_set_1080p
         self._on_set_torch = on_set_torch
@@ -655,6 +664,113 @@ class AbridgeDesktopWindow:
                 ).pack(side="left", padx=(8, 0))
 
             hype_cap_var.trace_add("write", push_hype)
+
+        # AI Hype Director (Gemini Flash or Local Ollama)
+        if self._on_set_ai is not None:
+            section_label("AI HYPE DIRECTOR (AUTO-CLIP)")
+            ai_row1 = tk.Frame(body, bg=PAPER)
+            ai_row1.pack(fill="x", pady=(0, 6))
+
+            ai_toggle_btn = self._make_mono_btn(
+                ai_row1,
+                "AI: ON" if self._state.ai_director_enabled else "AI: OFF",
+                lambda: None,
+                active=self._state.ai_director_enabled,
+                padx=12,
+                pady=5,
+            )
+            ai_toggle_btn.pack(side="left", padx=(0, 8))
+
+            backend_btns: dict[str, tk.Button] = {}
+            ai_cred_var = tk.StringVar(
+                value=(
+                    self._state.ai_api_key
+                    if self._state.ai_backend == "gemini"
+                    else self._state.ai_ollama_model
+                )
+            )
+            ai_cred_label = tk.Label(
+                body,
+                text="GEMINI API KEY" if self._state.ai_backend == "gemini" else "OLLAMA MODEL",
+                bg=PAPER,
+                fg=INK_MUTED,
+                font=MONO_SMALL,
+                anchor="w",
+            )
+            ai_cred_entry = tk.Entry(
+                body,
+                textvariable=ai_cred_var,
+                font=MONO_FONT,
+                bg=PAPER_SOFT,
+                fg=INK,
+                insertbackground=INK,
+                relief="flat",
+                highlightthickness=1,
+                highlightbackground=PAPER_BORDER,
+                show="*" if self._state.ai_backend == "gemini" else "",
+            )
+            ai_status_lbl = tk.Label(
+                body,
+                text=(self._get_ai_status() if self._get_ai_status else self._state.ai_status),
+                bg=PAPER,
+                fg=INK_MUTED,
+                font=MONO_SMALL,
+                anchor="w",
+            )
+
+            def push_ai(*_args) -> None:
+                val = ai_cred_var.get().strip()
+                if self._state.ai_backend == "gemini":
+                    self._state.ai_api_key = val
+                else:
+                    self._state.ai_ollama_model = val or "qwen2.5vl:3b"
+                if self._on_set_ai is not None:
+                    self._on_set_ai(
+                        self._state.ai_director_enabled,
+                        self._state.ai_backend,
+                        self._state.ai_api_key,
+                        self._state.ai_ollama_model,
+                    )
+                if self._get_ai_status is not None:
+                    ai_status_lbl.configure(text=self._get_ai_status())
+
+            def toggle_ai() -> None:
+                self._state.ai_director_enabled = not self._state.ai_director_enabled
+                ai_toggle_btn.configure(text="AI: ON" if self._state.ai_director_enabled else "AI: OFF")
+                self._style_btn(ai_toggle_btn, active=self._state.ai_director_enabled)
+                push_ai()
+
+            def select_backend(bname: str) -> None:
+                self._state.ai_backend = bname
+                for k, b in backend_btns.items():
+                    self._style_btn(b, active=(k == bname))
+                if bname == "gemini":
+                    ai_cred_label.configure(text="GEMINI API KEY")
+                    ai_cred_entry.configure(show="*")
+                    ai_cred_var.set(self._state.ai_api_key)
+                else:
+                    ai_cred_label.configure(text="OLLAMA MODEL (E.G. qwen2.5vl:3b)")
+                    ai_cred_entry.configure(show="")
+                    ai_cred_var.set(self._state.ai_ollama_model)
+                push_ai()
+
+            ai_toggle_btn.configure(command=toggle_ai)
+            for bname, blabel in (("gemini", "GEMINI"), ("ollama", "OLLAMA")):
+                b = self._make_mono_btn(
+                    ai_row1,
+                    blabel,
+                    lambda bn=bname: select_backend(bn),
+                    active=(self._state.ai_backend == bname),
+                    padx=12,
+                    pady=5,
+                )
+                b.pack(side="left", padx=(0, 8))
+                backend_btns[bname] = b
+
+            ai_cred_label.pack(fill="x", pady=(2, 2))
+            ai_cred_entry.pack(fill="x", ipady=4)
+            ai_status_lbl.pack(fill="x", pady=(4, 0))
+            ai_cred_var.trace_add("write", push_ai)
 
         # Virtual Camera Driver
         section_label("VIRTUAL CAMERA")
