@@ -162,8 +162,25 @@ def _draw_card_caption(card: np.ndarray, caption: str) -> np.ndarray:
 
 
 def _fit_reaction_to_card(bgr: np.ndarray, card_w: int, card_h: int) -> np.ndarray:
-    """Center-crop/fill a reaction image or GIF frame cleanly into the 4:3 card."""
-    return _crop_face_centered(bgr, card_w, card_h, face_center=None, face_zoom=1.0)
+    """Fit the entire reaction image/GIF cleanly inside the 4:3 card with a blurred backdrop (zero cropping)."""
+    src_h, src_w = bgr.shape[:2]
+    if src_h <= 0 or src_w <= 0:
+        return np.zeros((card_h, card_w, 3), dtype=np.uint8)
+
+    # Blurred darkened fill behind the full image so nothing looks empty if aspect ratios differ.
+    bg = cv2.resize(bgr, (card_w, card_h), interpolation=cv2.INTER_LINEAR)
+    bg = cv2.GaussianBlur(bg, (31, 31), 0)
+    bg = (bg.astype(np.float32) * 0.35).astype(np.uint8)
+
+    scale = min(card_w / float(src_w), card_h / float(src_h))
+    new_w = max(1, int(round(src_w * scale)))
+    new_h = max(1, int(round(src_h * scale)))
+    resized = cv2.resize(bgr, (new_w, new_h), interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR)
+
+    x0 = (card_w - new_w) // 2
+    y0 = (card_h - new_h) // 2
+    bg[y0 : y0 + new_h, x0 : x0 + new_w] = resized
+    return bg
 
 
 def list_reaction_files() -> list[Path]:
@@ -469,11 +486,10 @@ class HypeEditEngine:
             for i in range(react_steps):
                 t = i / max(1.0, float(react_steps - 1))
                 rf = reaction_frames[i % rn]
-                amp = int(round(max(0.0, (1.0 - t * 3.0)) * (card_w * 0.018)))
+                amp = int(round(max(0.0, (1.0 - t * 3.5)) * (card_w * 0.012)))
                 dx = random.randint(-amp, amp) if amp > 0 else 0
                 dy = random.randint(-amp, amp) if amp > 0 else 0
-                zoom = 1.02 + 0.08 * t
-                raw_cards.append(_apply_zoom(rf, zoom, dx=dx, dy=dy))
+                raw_cards.append(_apply_zoom(rf, 1.0, dx=dx, dy=dy))
 
         # Smooth slide-in / slide-out + progress bar
         total = len(raw_cards)
