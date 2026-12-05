@@ -19,7 +19,11 @@ import numpy as np
 
 from abridge.hype_edit import list_reaction_files
 
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODELS = (
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-flash-latest",
+)
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
 DEFAULT_OLLAMA_MODEL = "qwen2.5vl:3b"
 
@@ -130,10 +134,6 @@ def _build_prompt(catalog_text: str) -> str:
 
 
 def _query_gemini(frames_b64: list[str], prompt: str, api_key: str) -> str:
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{GEMINI_MODEL}:generateContent?key={api_key}"
-    )
     parts: list[dict] = [{"text": prompt}]
     for b64 in frames_b64:
         parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b64}})
@@ -145,19 +145,36 @@ def _query_gemini(frames_b64: list[str], prompt: str, api_key: str) -> str:
             "responseMimeType": "application/json",
         },
     }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=12.0) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
-    candidates = payload.get("candidates") or []
-    if not candidates:
-        return ""
-    content_parts = candidates[0].get("content", {}).get("parts") or []
-    return "".join(str(p.get("text", "")) for p in content_parts)
+    encoded_body = json.dumps(body).encode("utf-8")
+
+    last_err: Exception | None = None
+    for model in GEMINI_MODELS:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent?key={api_key}"
+        )
+        req = urllib.request.Request(
+            url,
+            data=encoded_body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=12.0) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            candidates = payload.get("candidates") or []
+            if not candidates:
+                return ""
+            content_parts = candidates[0].get("content", {}).get("parts") or []
+            return "".join(str(p.get("text", "")) for p in content_parts)
+        except urllib.error.HTTPError as exc:
+            last_err = exc
+            if exc.code == 404:
+                continue
+            raise
+    if last_err is not None:
+        raise last_err
+    return ""
 
 
 def _query_ollama(frames_b64: list[str], prompt: str, model: str) -> str:
