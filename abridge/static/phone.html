@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Abridge Phone Camera</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: #111513;
+      color: #141413;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      padding: 14px;
+      gap: 12px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: #f4f2ec;
+      border: 1px solid #e2dfd7;
+      padding: 10px 12px;
+    }
+    h1 { font-size: 0.95rem; letter-spacing: 0.08em; background: #141413; color: #fbfaf7; padding: 4px 10px; }
+    .badge {
+      font-size: 0.72rem;
+      padding: 4px 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      background: #fbfaf7;
+      border: 1px solid #e2dfd7;
+      color: #7a7872;
+    }
+    .badge.live { background: #141413; color: #fbfaf7; border-color: #141413; }
+    .badge.err { background: #c2410c; color: #fbfaf7; border-color: #c2410c; }
+    .preview-wrap {
+      position: relative;
+      width: 100%;
+      background: #111513;
+      overflow: hidden;
+      aspect-ratio: 16 / 9;
+      border: 1px solid #e2dfd7;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    .controls {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .control {
+      background: #fbfaf7;
+      border: 1px solid #e2dfd7;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: #7a7872; }
+    select, input[type="range"] {
+      width: 100%;
+      background: #f4f2ec;
+      color: #141413;
+      border: 1px solid #141413;
+      padding: 6px;
+      font-family: inherit;
+      font-size: 0.85rem;
+    }
+    .actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    button {
+      border: 1px solid #141413;
+      padding: 12px 14px;
+      font-family: inherit;
+      font-size: 0.82rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      cursor: pointer;
+    }
+    #startBtn { background: #141413; color: #fbfaf7; grid-column: span 2; }
+    #startBtn.stop { background: #c2410c; border-color: #c2410c; color: #fbfaf7; }
+    #flipBtn { background: #fbfaf7; color: #141413; }
+    #dimBtn { background: #fbfaf7; color: #141413; }
+    .stats {
+      font-size: 0.75rem;
+      color: #b8b5ad;
+      text-align: center;
+      letter-spacing: 0.04em;
+    }
+    #dimOverlay {
+      position: fixed;
+      inset: 0;
+      background: #000;
+      color: #333;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.9rem;
+      z-index: 9999;
+      user-select: none;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>ABRIDGE CAM</h1>
+    <span id="statusBadge" class="badge">Idle</span>
+  </header>
+
+  <div class="preview-wrap">
+    <video id="video" autoplay playsinline muted></video>
+  </div>
+
+  <div class="controls">
+    <div class="control">
+      <label for="resSelect">Resolution</label>
+      <select id="resSelect">
+        <option value="640x480">640 x 480 (480p)</option>
+        <option value="1280x720" selected>1280 x 720 (720p)</option>
+        <option value="1920x1080">1920 x 1080 (1080p)</option>
+      </select>
+    </div>
+    <div class="control">
+      <label for="fpsSelect">Target FPS</label>
+      <select id="fpsSelect">
+        <option value="15">15 FPS</option>
+        <option value="24">24 FPS</option>
+        <option value="30" selected>30 FPS</option>
+      </select>
+    </div>
+    <div class="control" style="grid-column: span 2;">
+      <label for="qualityRange">JPEG Quality: <span id="qualityVal">0.75</span></label>
+      <input id="qualityRange" type="range" min="0.4" max="0.95" step="0.05" value="0.75" />
+    </div>
+  </div>
+
+  <div class="actions">
+    <button id="startBtn">Start Streaming to PC</button>
+    <button id="flipBtn">Camera: Rear</button>
+    <button id="dimBtn">Dim Screen</button>
+  </div>
+
+  <div class="stats" id="stats">Ready. Connect over USB (adb reverse) and tap Start.</div>
+
+  <div id="dimOverlay">Screen dimmed (streaming active) — Tap anywhere to wake</div>
+
+  <script>
+    const video = document.getElementById("video");
+    const statusBadge = document.getElementById("statusBadge");
+    const statsEl = document.getElementById("stats");
+    const startBtn = document.getElementById("startBtn");
+    const flipBtn = document.getElementById("flipBtn");
+    const dimBtn = document.getElementById("dimBtn");
+    const dimOverlay = document.getElementById("dimOverlay");
+    const resSelect = document.getElementById("resSelect");
+    const fpsSelect = document.getElementById("fpsSelect");
+    const qualityRange = document.getElementById("qualityRange");
+    const qualityVal = document.getElementById("qualityVal");
+
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+
+    let facingMode = "environment";
+    let stream = null;
+    let ws = null;
+    let running = false;
+    let timerId = null;
+    let sending = false;
+    let wakeLock = null;
+    let sentFrames = 0;
+    let lastStatTime = performance.now();
+
+    qualityRange.addEventListener("input", () => {
+      qualityVal.textContent = Number(qualityRange.value).toFixed(2);
+    });
+
+    function setStatus(text, cls = "") {
+      statusBadge.textContent = text;
+      statusBadge.className = "badge " + cls;
+    }
+
+    async function acquireWakeLock() {
+      try {
+        if ("wakeLock" in navigator) {
+          wakeLock = await navigator.wakeLock.request("screen");
+        }
+      } catch (_) {}
+    }
+
+    async function releaseWakeLock() {
+      try {
+        if (wakeLock) {
+          await wakeLock.release();
+          wakeLock = null;
+        }
+      } catch (_) {}
+    }
+
+    async function startCamera() {
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+      }
+      const [w, h] = resSelect.value.split("x").map(Number);
+      const fps = Number(fpsSelect.value);
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: { ideal: facingMode },
+          width: { ideal: w },
+          height: { ideal: h },
+          frameRate: { ideal: fps }
+        }
+      });
+      video.srcObject = stream;
+      await video.play();
+    }
+
+    function connectWebSocket() {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${proto}//${location.host}/ws`);
+      ws.binaryType = "arraybuffer";
+
+      ws.onopen = () => {
+        setStatus("Live", "live");
+        startFrameLoop();
+      };
+
+      ws.onclose = () => {
+        stopFrameLoop();
+        if (running) {
+          setStatus("Reconnecting...", "err");
+          setTimeout(() => { if (running) connectWebSocket(); }, 1500);
+        } else {
+          setStatus("Idle");
+        }
+      };
+
+      ws.onerror = () => {
+        setStatus("Connection error", "err");
+      };
+    }
+
+    function startFrameLoop() {
+      stopFrameLoop();
+      const fps = Number(fpsSelect.value);
+      const intervalMs = Math.max(16, Math.round(1000 / fps));
+
+      timerId = setInterval(() => {
+        if (!running || !ws || ws.readyState !== WebSocket.OPEN) return;
+        if (sending || ws.bufferedAmount > 256 * 1024) return;
+        if (!video.videoWidth || !video.videoHeight) return;
+
+        if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+        }
+
+        sending = true;
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const quality = Number(qualityRange.value);
+
+        canvas.toBlob((blob) => {
+          if (blob && ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(blob);
+            sentFrames++;
+            const now = performance.now();
+            if (now - lastStatTime >= 1000) {
+              const actualFps = (sentFrames * 1000 / (now - lastStatTime)).toFixed(1);
+              statsEl.textContent = `Streaming ${canvas.width}x${canvas.height} @ ${actualFps} FPS`;
+              sentFrames = 0;
+              lastStatTime = now;
+            }
+          }
+          sending = false;
+        }, "image/jpeg", quality);
+      }, intervalMs);
+    }
+
+    function stopFrameLoop() {
+      if (timerId !== null) {
+        clearInterval(timerId);
+        timerId = null;
+      }
+      sending = false;
+    }
+
+    async function startStreaming() {
+      try {
+        setStatus("Starting camera...");
+        await startCamera();
+        await acquireWakeLock();
+        running = true;
+        startBtn.textContent = "Stop Streaming";
+        startBtn.classList.add("stop");
+        connectWebSocket();
+      } catch (err) {
+        setStatus("Camera error", "err");
+        statsEl.textContent = `Error: ${err.message || err}`;
+      }
+    }
+
+    async function stopStreaming() {
+      running = false;
+      stopFrameLoop();
+      if (ws) {
+        ws.close();
+        ws = null;
+      }
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+      }
+      await releaseWakeLock();
+      startBtn.textContent = "Start Streaming to PC";
+      startBtn.classList.remove("stop");
+      setStatus("Idle");
+      statsEl.textContent = "Stopped.";
+    }
+
+    startBtn.addEventListener("click", () => {
+      if (running) stopStreaming();
+      else startStreaming();
+    });
+
+    flipBtn.addEventListener("click", async () => {
+      facingMode = facingMode === "environment" ? "user" : "environment";
+      flipBtn.textContent = facingMode === "environment" ? "Camera: Rear" : "Camera: Front";
+      if (running) {
+        await startCamera();
+      }
+    });
+
+    resSelect.addEventListener("change", async () => {
+      if (running) await startCamera();
+    });
+
+    fpsSelect.addEventListener("change", () => {
+      if (running) startFrameLoop();
+    });
+
+    dimBtn.addEventListener("click", () => {
+      dimOverlay.style.display = "flex";
+    });
+    dimOverlay.addEventListener("click", () => {
+      dimOverlay.style.display = "none";
+    });
+  </script>
+</body>
+</html>

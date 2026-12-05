@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Downloaded Android platform-tools (adb), JDK, SDK, Gradle
+tools/
+
+# Android / Gradle build outputs
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+
+# PyInstaller generated spec
+Abridge.spec
+
+# IDEs & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

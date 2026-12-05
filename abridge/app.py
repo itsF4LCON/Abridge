@@ -1,0 +1,227 @@
+"""Main Abridge application: Android H.264/Browser/URL stream -> Virtual Webcam + Clean Desktop App."""
+
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from abridge.adb import setup_native_usb_bridge, setup_usb_bridge
+from abridge.config import AbridgeConfig, DEFAULT_CONFIG_PATH
+from abridge.driver import install_unity_capture_driver
+from abridge.h264_source import H264UsbSource
+from abridge.server import PhoneBridgeServer
+from abridge.stream_source import StreamSource
+from abridge.ui import AbridgeDesktopWindow, UiState
+from abridge.virtual_cam import VirtualWebcam, crop_to_aspect, transform_frame
+
+
+def _prepare_preview_frame(
+    frame: np.ndarray,
+    rotation: int,
+    mirror: bool,
+    aspect_tuple: tuple[int, int],
+) -> np.ndarray:
+    """Rotate, mirror, and center-crop a frame to the selected aspect ratio for the preview canvas."""
+    out = frame
+    rot = rotation % 360
+    if rot == 90:
+        out = cv2.rotate(out, cv2.ROTATE_90_CLOCKWISE)
+    elif rot == 180:
+        out = cv2.rotate(out, cv2.ROTATE_180)
+    elif rot == 270:
+        out = cv2.rotate(out, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    if mirror:
+        out = cv2.flip(out, 1)
+    return crop_to_aspect(out, aspect_tuple[0], aspect_tuple[1])
+
+
+def run_bridge(
+    config: AbridgeConfig,
+    config_path: Path = DEFAULT_CONFIG_PATH,
+    auto_adb: bool = True,
+    device_serial: str | None = None,
+) -> int:
+    """Run the Abridge phone-to-webcam bridge."""
+    mode = "url" if config.stream_url else config.mode
+    h264_source: H264UsbSource | None = None
+
+    if mode == "url":
+        source: H264UsbSource | PhoneBridgeServer | StreamSource = StreamSource(config.stream_url)
+        source.start()
+        print(f"[Abridge] Connecting to stream URL: {config.stream_url}")
+    elif mode == "browser":
+        source = PhoneBridgeServer(host=config.host, port=config.port)
+        source.start()
+        print(f"[Abridge] Browser fallback server listening at {source.url}")
+        if auto_adb:
+            _, msg = setup_usb_bridge(port=config.port, serial=device_serial, open_browser=True)
+            print(f"[Abridge] ADB: {msg}")
+    else:
+        if auto_adb:
+            _, msg = setup_native_usb_bridge(
+                port=config.port,
+                serial=device_serial,
+                auto_install_apk=True,
+                launch_app=True,
+            )
+            print(f"[Abridge] ADB: {msg}")
+        h264_source = H264UsbSource(host=config.host, port=config.port)
+        source = h264_source
+        source.start()
+        print(f"[Abridge] Listening on {config.host}:{config.port}")
+
+    vcam: VirtualWebcam | None = None
+    if config.virtual_cam:
+        vcam = VirtualWebcam(width=config.width, height=config.height, fps=config.fps)
+        if vcam.open():
+            print(f"[Abridge] Virtual webcam active: {vcam.device_name}")
+        else:
+            print(f"[Abridge] Virtual webcam unavailable: {vcam.error}")
+
+    state_lock = threading.Lock()
+    latest_preview: np.ndarray | None = None
+    stop_event = threading.Event()
+    blank_frame = np.full((config.height, config.width, 3), 17, dtype=np.uint8)
+
+    def vcam_pump() -> None:
+        nonlocal latest_preview
+        interval = 1.0 / max(1, config.fps)
+        while not stop_event.is_set():
+            t0 = time.monotonic()
+            raw, _ = source.get_latest_frame()
+            if raw is not None:
+                aspect = config.aspect_tuple
+                preview_frame = _prepare_preview_frame(
+                    raw,
+                    rotation=config.rotation,
+                    mirror=config.mirror,
+                    aspect_tuple=aspect,
+                )
+                with state_lock:
+                    latest_preview = preview_frame
+
+                if vcam is not None and vcam.is_active:
+                    vcam_frame = transform_frame(
+                        raw,
+                        target_width=config.width,
+                        target_height=config.height,
+                        rotation=config.rotation,
+                        mirror=config.mirror,
+                        aspect_ratio=aspect,
+                    )
+                    vcam.send(vcam_frame)
+            else:
+                with state_lock:
+                    latest_preview = None
+                if vcam is not None and vcam.is_active:
+                    vcam.send(blank_frame)
+
+            dt = time.monotonic() - t0
+            if dt < interval:
+                stop_event.wait(interval - dt)
+
+    pump_thread = threading.Thread(target=vcam_pump, name="abridge-vcam-pump", daemon=True)
+    pump_thread.start()
+
+    def get_frame_for_ui() -> tuple[np.ndarray | None, bool]:
+        with state_lock:
+            frame_copy = None if latest_preview is None else latest_preview.copy()
+        connected = source.is_phone_connected and frame_copy is not None
+        return frame_copy, connected
+
+    def on_set_aspect(ratio: str) -> None:
+        config.aspect_ratio = ratio
+        config.save(config_path)
+
+    def on_set_rotation(deg: int) -> None:
+        config.rotation = deg
+        config.save(config_path)
+
+    def on_set_mirror(mir: bool) -> None:
+        config.mirror = mir
+        config.save(config_path)
+
+    def on_reconnect() -> str:
+        if mode == "native":
+            _, msg = setup_native_usb_bridge(
+                port=config.port,
+                serial=device_serial,
+                auto_install_apk=True,
+                launch_app=True,
+            )
+        elif mode == "browser":
+            _, msg = setup_usb_bridge(port=config.port, serial=device_serial, open_browser=True)
+        else:
+            msg = "Stream URL mode active."
+        print(f"[Abridge] ADB: {msg}")
+        return msg
+
+    def on_install_driver() -> tuple[bool, str]:
+        nonlocal vcam
+        ok, msg = install_unity_capture_driver()
+        if not ok:
+            return False, msg
+        time.sleep(0.8)
+        if vcam is not None:
+            vcam.close()
+        candidate = VirtualWebcam(width=config.width, height=config.height, fps=config.fps)
+        if candidate.open():
+            vcam = candidate
+            return True, vcam.device_name
+        return False, "Driver registered — restart Abridge to activate."
+
+    def on_set_camera(front: bool) -> None:
+        if h264_source is not None:
+            h264_source.send_command("CAMERA:FRONT" if front else "CAMERA:BACK")
+
+    def on_set_1080p(full_hd: bool) -> None:
+        if h264_source is not None:
+            h264_source.send_command("RES:1080P" if full_hd else "RES:720P")
+
+    def on_set_torch(on: bool) -> None:
+        if h264_source is not None:
+            h264_source.send_command("TORCH:ON" if on else "TORCH:OFF")
+
+    try:
+        if config.show_preview:
+            ui_state = UiState(
+                aspect_ratio=config.aspect_ratio,
+                rotation=config.rotation,
+                mirror=config.mirror,
+                is_front_camera=False,
+                is_1080p=(config.width >= 1920),
+                torch_on=False,
+                vcam_device=vcam.device_name if (vcam is not None and vcam.is_active) else "",
+            )
+            window = AbridgeDesktopWindow(
+                initial_state=ui_state,
+                native_mode=(h264_source is not None),
+                get_frame=get_frame_for_ui,
+                on_set_aspect=on_set_aspect,
+                on_set_rotation=on_set_rotation,
+                on_set_mirror=on_set_mirror,
+                on_reconnect=on_reconnect,
+                on_install_driver=on_install_driver,
+                on_set_camera=on_set_camera if h264_source is not None else None,
+                on_set_1080p=on_set_1080p if h264_source is not None else None,
+                on_set_torch=on_set_torch if h264_source is not None else None,
+            )
+            window.run()
+        else:
+            print("[Abridge] Running headless. Press Ctrl+C to stop.")
+            while True:
+                time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_event.set()
+        pump_thread.join(timeout=3.0)
+        if vcam is not None:
+            vcam.close()
+        source.stop()
+
+    return 0

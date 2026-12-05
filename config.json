@@ -1,0 +1,14 @@
+{
+  "mode": "native",
+  "host": "127.0.0.1",
+  "port": 9000,
+  "width": 1920,
+  "height": 1080,
+  "aspect_ratio": "16:9",
+  "fps": 30,
+  "rotation": 0,
+  "mirror": false,
+  "virtual_cam": true,
+  "show_preview": true,
+  "stream_url": ""
+}
