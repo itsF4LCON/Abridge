@@ -23,6 +23,9 @@ android/local.properties
 # PyInstaller generated spec
 Abridge.spec
 
+# User-dropped zip archives
+*.zip
+
 # IDEs & OS
 .vscode/
 .idea/

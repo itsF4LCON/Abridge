@@ -58,6 +58,7 @@ def main() -> int:
         f"{phone_html};abridge/static",
         "--add-data",
         f"{yunet_model};models",
+        *(["--add-data", f"{ROOT / 'reactions'};reactions"] if (ROOT / "reactions").is_dir() else []),
         *(["--add-data", f"{ROOT / 'logo.jpg'};."] if (ROOT / "logo.jpg").is_file() else []),
         "--collect-submodules",
         "av",

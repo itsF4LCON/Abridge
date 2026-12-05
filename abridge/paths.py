@@ -76,6 +76,21 @@ def get_bundled_logo() -> Path:
     return get_bundle_dir() / "logo.jpg"
 
 
+def get_reactions_dirs() -> list[Path]:
+    """Return directories to search for reaction GIFs/images."""
+    dirs = [
+        get_user_data_dir() / "reactions",
+        get_bundle_dir() / "reactions",
+        Path(__file__).resolve().parent.parent / "reactions",
+    ]
+    # Deduplicate while preserving order
+    unique: list[Path] = []
+    for d in dirs:
+        if d not in unique:
+            unique.append(d)
+    return unique
+
+
 def get_phone_html() -> Path:
     candidates = [
         get_bundle_dir() / "abridge" / "static" / "phone.html",

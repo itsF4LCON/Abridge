@@ -1,4 +1,4 @@
-"""Live Hype Edit engine: pops up a vertical 9:16 TikTok-style edit card over your live webcam."""
+"""Live Hype Edit engine: face-tracked 4:3 TikTok/meme overlay card with reaction GIFs/images."""
 
 from __future__ import annotations
 
@@ -13,8 +13,9 @@ from typing import Callable
 
 import cv2
 import numpy as np
+from PIL import Image, ImageSequence
 
-from abridge.paths import get_user_data_dir
+from abridge.paths import get_bundled_yunet_model, get_reactions_dirs, get_user_data_dir
 
 if platform.system() == "Windows":
     import winsound
@@ -32,22 +33,43 @@ DEFAULT_HYPE_CAPTIONS = [
     "UNREAL.",
 ]
 
+REACTION_EXTS = {".gif", ".webp", ".jpg", ".jpeg", ".png"}
 
-def _crop_vertical_9_16(frame: np.ndarray, card_w: int, card_h: int) -> np.ndarray:
-    """Center-crop a landscape/square frame into a vertical 9:16 card without stretching."""
+
+def _crop_face_centered(
+    frame: np.ndarray,
+    card_w: int,
+    card_h: int,
+    face_center: tuple[float, float] | None = None,
+    face_zoom: float = 1.15,
+) -> np.ndarray:
+    """Crop a BGR frame to (card_w:card_h) aspect ratio centered on face_center without stretching."""
     h, w = frame.shape[:2]
     target_ratio = float(card_w) / max(1.0, float(card_h))
     src_ratio = float(w) / max(1.0, float(h))
 
     if src_ratio > target_ratio:
-        crop_w = max(2, int(round(h * target_ratio)))
-        x0 = (w - crop_w) // 2
-        cropped = frame[:, x0 : x0 + crop_w]
+        base_h = float(h)
+        base_w = base_h * target_ratio
     else:
-        crop_h = max(2, int(round(w / target_ratio)))
-        y0 = (h - crop_h) // 2
-        cropped = frame[y0 : y0 + crop_h, :]
+        base_w = float(w)
+        base_h = base_w / target_ratio
 
+    zoom = max(1.0, face_zoom) if face_center is not None else 1.0
+    crop_w = max(2, min(w, int(round(base_w / zoom))))
+    crop_h = max(2, min(h, int(round(base_h / zoom))))
+
+    if face_center is not None:
+        cx, cy = face_center
+    else:
+        cx, cy = w * 0.5, h * 0.5
+
+    x0 = int(round(cx - crop_w * 0.5))
+    y0 = int(round(cy - crop_h * 0.5))
+    x0 = max(0, min(w - crop_w, x0))
+    y0 = max(0, min(h - crop_h, y0))
+
+    cropped = frame[y0 : y0 + crop_h, x0 : x0 + crop_w]
     return cv2.resize(cropped, (card_w, card_h), interpolation=cv2.INTER_LINEAR)
 
 
@@ -106,8 +128,8 @@ def _wrap_text(text: str, font: int, scale: float, thickness: int, max_width: in
     return lines
 
 
-def _draw_tiktok_caption(card: np.ndarray, caption: str) -> np.ndarray:
-    """Draw bold wrapped TikTok-style impact text centered inside the vertical 9:16 card."""
+def _draw_card_caption(card: np.ndarray, caption: str) -> np.ndarray:
+    """Draw bold wrapped impact caption inside the 4:3 card."""
     text = caption.strip().upper()
     if not text:
         return card
@@ -115,19 +137,19 @@ def _draw_tiktok_caption(card: np.ndarray, caption: str) -> np.ndarray:
     out = card.copy()
     h, w = out.shape[:2]
     font = cv2.FONT_HERSHEY_DUPLEX
-    scale = max(0.55, min(1.2, w / 260.0))
+    scale = max(0.58, min(1.3, w / 360.0))
     thickness = max(2, int(round(scale * 2.2)))
-    max_w = int(w * 0.86)
+    max_w = int(w * 0.88)
 
     lines = _wrap_text(text, font, scale, thickness, max_w)
-    while len(lines) > 3 and scale > 0.42:
+    while len(lines) > 3 and scale > 0.44:
         scale *= 0.85
         thickness = max(1, int(round(scale * 2.2)))
         lines = _wrap_text(text, font, scale, thickness, max_w)
 
     line_h = int(round(cv2.getTextSize("Ag", font, scale, thickness)[0][1] * 1.45))
     total_h = line_h * len(lines)
-    start_y = int(h * 0.72) - total_h // 2
+    start_y = int(h * 0.78) - total_h // 2
 
     for idx, line in enumerate(lines):
         (tw, _), _ = cv2.getTextSize(line, font, scale, thickness)
@@ -139,23 +161,62 @@ def _draw_tiktok_caption(card: np.ndarray, caption: str) -> np.ndarray:
     return out
 
 
-def _composite_tiktok_card(
+def _fit_reaction_to_card(bgr: np.ndarray, card_w: int, card_h: int) -> np.ndarray:
+    """Center-crop/fill a reaction image or GIF frame cleanly into the 4:3 card."""
+    return _crop_face_centered(bgr, card_w, card_h, face_center=None, face_zoom=1.0)
+
+
+def _load_random_reaction_frames(card_w: int, card_h: int, max_frames: int = 36) -> list[np.ndarray]:
+    """Load a random reaction GIF, WebP, or image from reactions/ as BGR frames sized to (card_w, card_h)."""
+    files: list[Path] = []
+    for folder in get_reactions_dirs():
+        if folder.is_dir():
+            for p in folder.rglob("*"):
+                if p.is_file() and p.suffix.lower() in REACTION_EXTS:
+                    files.append(p)
+            if files:
+                break
+
+    if not files:
+        return []
+
+    chosen = random.choice(files)
+    frames: list[np.ndarray] = []
+    try:
+        with Image.open(chosen) as img:
+            if getattr(img, "is_animated", False):
+                for frame in ImageSequence.Iterator(img):
+                    rgb = np.array(frame.convert("RGB"))
+                    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+                    frames.append(_fit_reaction_to_card(bgr, card_w, card_h))
+                    if len(frames) >= max_frames:
+                        break
+            else:
+                rgb = np.array(img.convert("RGB"))
+                bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+                frames.append(_fit_reaction_to_card(bgr, card_w, card_h))
+    except Exception:
+        return []
+
+    return frames
+
+
+def _composite_card(
     live_frame: np.ndarray,
     card: np.ndarray,
     progress: float,
     slide_t: float = 1.0,
 ) -> np.ndarray:
-    """Overlay the 9:16 TikTok edit card onto the right side of the live webcam frame."""
+    """Overlay the 4:3 edit card onto the right side of the live webcam frame."""
     out = live_frame.copy()
     fh, fw = out.shape[:2]
     ch, cw = card.shape[:2]
 
     margin_x = max(16, int(fw * 0.03))
     target_x = max(margin_x, fw - cw - margin_x)
-    # Smooth slide-in/out from the right edge
     slide_offset = int(round((1.0 - max(0.0, min(1.0, slide_t))) * (cw + margin_x * 2)))
     x1 = target_x + slide_offset
-    y1 = max(8, (fh - ch) // 2)
+    y1 = max(12, int(fh * 0.08))
 
     if x1 >= fw or y1 >= fh:
         return out
@@ -165,8 +226,8 @@ def _composite_tiktok_card(
     if vis_w <= 4 or vis_h <= 4:
         return out
 
-    # Subtle drop shadow behind the card
-    shadow_pad = max(6, int(cw * 0.03))
+    # Subtle drop shadow
+    shadow_pad = max(6, int(cw * 0.025))
     sx1 = max(0, x1 + shadow_pad)
     sy1 = max(0, y1 + shadow_pad)
     sx2 = min(fw, x1 + vis_w + shadow_pad)
@@ -175,11 +236,10 @@ def _composite_tiktok_card(
         s_roi = out[sy1:sy2, sx1:sx2]
         cv2.addWeighted(np.zeros_like(s_roi), 0.45, s_roi, 0.55, 0.0, dst=s_roi)
 
-    # Paste card pixels
     card_slice = card[:vis_h, :vis_w].copy()
 
-    # Thin TikTok-style progress bar along the bottom of the card
-    bar_h = max(3, ch // 140)
+    # Thin bottom progress bar
+    bar_h = max(3, ch // 110)
     bar_y1 = max(0, vis_h - bar_h - 4)
     bar_y2 = min(vis_h, bar_y1 + bar_h)
     cv2.rectangle(card_slice, (6, bar_y1), (max(6, vis_w - 6), bar_y2), (60, 60, 60), -1)
@@ -187,22 +247,23 @@ def _composite_tiktok_card(
     cv2.rectangle(card_slice, (6, bar_y1), (fill_x, bar_y2), (255, 255, 255), -1)
 
     out[y1 : y1 + vis_h, x1 : x1 + vis_w] = card_slice
-
-    # Crisp thin border framing the TikTok card
     cv2.rectangle(out, (x1, y1), (x1 + vis_w - 1, y1 + vis_h - 1), (240, 240, 235), 2)
     return out
 
 
 class HypeEditEngine:
-    """Maintains a rolling webcam buffer and overlays a vertical 9:16 TikTok edit card live."""
+    """Maintains a rolling webcam buffer and overlays a face-tracked 4:3 edit card + reaction clip."""
 
     def __init__(self, fps: int = 30, buffer_seconds: float = 3.0) -> None:
         self.fps = max(10, fps)
         self._max_frames = max(30, int(round(self.fps * buffer_seconds)))
         self._lock = threading.Lock()
         self._ring: collections.deque[np.ndarray] = collections.deque(maxlen=self._max_frames)
-        # Each queued playback step is (card_bgr, progress_0_to_1, slide_t_0_to_1)
         self._playback: collections.deque[tuple[np.ndarray, float, float]] = collections.deque()
+
+        self._detector = None
+        self._det_size = (320, 240)
+        self._model_path = get_bundled_yunet_model()
 
     @property
     def is_playing(self) -> bool:
@@ -215,17 +276,17 @@ class HypeEditEngine:
             self._playback.clear()
 
     def process(self, live_frame: np.ndarray) -> np.ndarray:
-        """Keep live_frame running while compositing the TikTok edit card on top when triggered."""
+        """Keep live_frame running while compositing the 4:3 hype edit card on top when triggered."""
         with self._lock:
             self._ring.append(live_frame.copy())
             if not self._playback:
                 return live_frame
             card, progress, slide_t = self._playback.popleft()
 
-        return _composite_tiktok_card(live_frame, card, progress=progress, slide_t=slide_t)
+        return _composite_card(live_frame, card, progress=progress, slide_t=slide_t)
 
     def trigger(self, caption: str | None = None) -> bool:
-        """Build and queue a vertical 9:16 TikTok hype edit card from the rolling buffer."""
+        """Build and queue a face-tracked 4:3 hype edit + reaction clip from the rolling buffer."""
         with self._lock:
             if self._playback:
                 return False
@@ -235,42 +296,111 @@ class HypeEditEngine:
             return False
 
         chosen_caption = (caption or "").strip() or random.choice(DEFAULT_HYPE_CAPTIONS)
-        sequence = self._build_tiktok_sequence(frames, chosen_caption)
+        sequence = self._build_edit_sequence(frames, chosen_caption)
 
         with self._lock:
             self._playback = collections.deque(sequence)
         self._play_optional_sound()
         return True
 
-    def _build_tiktok_sequence(
+    def _detect_face_center(self, frame: np.ndarray) -> tuple[float, float] | None:
+        """Detect primary face center (cx, cy) in pixel coordinates using YuNet."""
+        if self._detector is None:
+            if not self._model_path.is_file():
+                return None
+            self._detector = cv2.FaceDetectorYN.create(
+                model=str(self._model_path),
+                config="",
+                input_size=self._det_size,
+                score_threshold=0.70,
+                nms_threshold=0.3,
+                top_k=5,
+            )
+
+        fh, fw = frame.shape[:2]
+        scale = 1.0
+        if fw > 480:
+            scale = 480.0 / float(fw)
+            dw = 480
+            dh = max(1, int(round(fh * scale)))
+            small = cv2.resize(frame, (dw, dh), interpolation=cv2.INTER_LINEAR)
+        else:
+            dw, dh = fw, fh
+            small = frame
+
+        if (dw, dh) != self._det_size:
+            self._detector.setInputSize((dw, dh))
+            self._det_size = (dw, dh)
+
+        _, faces = self._detector.detect(small)
+        if faces is None or len(faces) == 0:
+            return None
+
+        best = max(faces, key=lambda r: float(r[2]) * float(r[3]))
+        inv = 1.0 / scale
+        cx = (float(best[0]) + float(best[2]) * 0.5) * inv
+        cy = (float(best[1]) + float(best[3]) * 0.45) * inv
+        return cx, cy
+
+    def _track_clip_faces(self, clip: list[np.ndarray]) -> list[tuple[float, float] | None]:
+        """Compute smoothly-tracked face centers across the clip so you stay framed in every shot."""
+        centers: list[tuple[float, float] | None] = []
+        smoothed: tuple[float, float] | None = None
+        alpha = 0.35
+
+        # Sample every 3rd frame for fast build time, interpolating smoothly in between.
+        for idx, frame in enumerate(clip):
+            if idx % 3 == 0 or idx == len(clip) - 1:
+                detected = self._detect_face_center(frame)
+                if detected is not None:
+                    if smoothed is None:
+                        smoothed = detected
+                    else:
+                        smoothed = (
+                            smoothed[0] + alpha * (detected[0] - smoothed[0]),
+                            smoothed[1] + alpha * (detected[1] - smoothed[1]),
+                        )
+            centers.append(smoothed)
+
+        # Backfill leading None entries with the first detected face position if one was found later.
+        first_valid = next((c for c in centers if c is not None), None)
+        if first_valid is not None:
+            centers = [first_valid if c is None else c for c in centers]
+        return centers
+
+    def _build_edit_sequence(
         self,
         frames: list[np.ndarray],
         caption: str,
     ) -> list[tuple[np.ndarray, float, float]]:
-        """Build vertical 9:16 card frames: slide-in slow-mo -> flash -> phonk freeze -> slide-out."""
+        """Build 4:3 card: face-tracked slow-mo -> flash -> phonk freeze -> reaction GIF/meme cut."""
         fh, fw = frames[-1].shape[:2]
 
-        # Vertical 9:16 card sized cleanly relative to the live frame (~80% height, 9:16 width)
-        card_h = max(160, int(round(fh * 0.80)))
-        card_w = max(90, int(round(card_h * (9.0 / 16.0))))
-        if card_w > int(fw * 0.42):
-            card_w = max(90, int(fw * 0.42))
-            card_h = min(int(fh * 0.88), int(round(card_w * (16.0 / 9.0))))
+        # 4:3 overlay card (~42% of frame width, exact 4:3 aspect ratio)
+        card_w = max(160, int(round(fw * 0.42)))
+        card_h = max(120, int(round(card_w * (3.0 / 4.0))))
+        if card_h > int(fh * 0.65):
+            card_h = max(120, int(fh * 0.65))
+            card_w = int(round(card_h * (4.0 / 3.0)))
         card_w -= card_w % 2
         card_h -= card_h % 2
 
         peak_offset = min(len(frames) - 1, max(3, int(self.fps * 0.30)))
         peak_idx = len(frames) - 1 - peak_offset
-        start_idx = max(0, peak_idx - int(self.fps * 1.6))
+        start_idx = max(0, peak_idx - int(self.fps * 1.5))
         clip = frames[start_idx : peak_idx + 1] or frames[-1:]
 
-        # Pre-crop clip frames into crisp 9:16 vertical cards
-        cards = [_crop_vertical_9_16(f, card_w, card_h) for f in clip]
+        # Face-track across the clip so you're always centered inside the 4:3 crop!
+        face_centers = self._track_clip_faces(clip)
+        cards = [
+            _crop_face_centered(f, card_w, card_h, face_center=c, face_zoom=1.22)
+            for f, c in zip(clip, face_centers)
+        ]
 
         raw_cards: list[np.ndarray] = []
 
-        # Phase 1: Speed-ramped replay into slow-mo (~0.95s)
-        ramp_steps = max(16, int(self.fps * 0.95))
+        # Phase 1: Face-tracked speed-ramped replay into slow-mo (~0.9s)
+        ramp_steps = max(15, int(self.fps * 0.90))
         n = len(cards)
         for i in range(ramp_steps):
             t = i / max(1.0, float(ramp_steps - 1))
@@ -281,25 +411,40 @@ class HypeEditEngine:
 
         peak_card = cards[-1]
 
-        # Phase 2: Impact white flash (2 frames)
+        # Phase 2: White impact flash (2 frames)
         white = np.full((card_h, card_w, 3), 255, dtype=np.uint8)
         raw_cards.append(white)
         raw_cards.append(cv2.addWeighted(white, 0.55, peak_card, 0.45, 0.0))
 
-        # Phase 3: Freeze-frame phonk edit (~1.45s) with decaying shake + bold caption
-        styled = _apply_phonk_grade(peak_card, chroma_shift=max(3, card_w // 75))
-        styled = _draw_tiktok_caption(styled, caption)
-        freeze_steps = max(24, int(self.fps * 1.45))
+        # Phase 3: Phonk freeze-frame of you (~0.95s)
+        styled = _apply_phonk_grade(peak_card, chroma_shift=max(3, card_w // 95))
+        styled = _draw_card_caption(styled, caption)
+        freeze_steps = max(18, int(self.fps * 0.95))
 
         for i in range(freeze_steps):
             t = i / max(1.0, float(freeze_steps - 1))
-            amp = int(round(max(0.0, (1.0 - t * 2.2)) * (card_w * 0.025)))
+            amp = int(round(max(0.0, (1.0 - t * 2.2)) * (card_w * 0.022)))
             dx = random.randint(-amp, amp) if amp > 0 else 0
             dy = random.randint(-amp, amp) if amp > 0 else 0
-            zoom = 1.16 - 0.05 * t
+            zoom = 1.15 - 0.04 * t
             raw_cards.append(_apply_zoom(styled, zoom, dx=dx, dy=dy))
 
-        # Attach progress (0..1) and smooth slide-in / slide-out easing
+        # Phase 4: Cut to a random reaction GIF / meme from reactions/ (~1.0s)
+        reaction_frames = _load_random_reaction_frames(card_w, card_h)
+        if reaction_frames:
+            raw_cards.append(white)  # punchy 1-frame cut flash
+            react_steps = max(20, int(self.fps * 1.0))
+            rn = len(reaction_frames)
+            for i in range(react_steps):
+                t = i / max(1.0, float(react_steps - 1))
+                rf = reaction_frames[i % rn]
+                amp = int(round(max(0.0, (1.0 - t * 3.0)) * (card_w * 0.018)))
+                dx = random.randint(-amp, amp) if amp > 0 else 0
+                dy = random.randint(-amp, amp) if amp > 0 else 0
+                zoom = 1.02 + 0.08 * t
+                raw_cards.append(_apply_zoom(rf, zoom, dx=dx, dy=dy))
+
+        # Smooth slide-in / slide-out + progress bar
         total = len(raw_cards)
         slide_in_frames = min(6, total // 6)
         slide_out_frames = min(6, total // 6)
